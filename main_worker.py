@@ -4,8 +4,16 @@ import signal
 import logging
 import asyncio
 
-from config import BATCH_SIZE, TARGET_BASE_URL, TARGET_LIST_URL, BLOCKED_SELLERS
-from database import init_db, get_work_batch, is_bargain_notified, mark_bargain_notified, log_skipped_bargain
+from config import BATCH_SIZE, TARGET_BASE_URL, TARGET_LIST_URL
+from database import (
+    get_seller_status,
+    get_work_batch,
+    init_db,
+    is_bargain_notified,
+    log_skipped_bargain,
+    mark_bargain_notified,
+    seller_sync_task,
+)
 from scraper import DataScraper
 from telegram_bot import send_notification, send_scan_error_message
 from proxy_manager import get_free_proxies, get_working_proxy
@@ -116,8 +124,8 @@ async def worker_task(worker_id: str, scraper: DataScraper, queue: asyncio.Queue
                              await asyncio.to_thread(send_scan_error_message, bargain.get("skin_name", "Bilinmeyen Skin"))
                              continue
                              
-                         seller_lower = bargain["seller"].strip().lower()
-                         if seller_lower in BLOCKED_SELLERS:
+                         seller_status = get_seller_status(bargain["seller"])
+                         if seller_status == "blocked":
                              logger.info(f"⛔ Engelli satıcı atlandı: {bargain['seller']}")
                              continue
                          
@@ -138,7 +146,8 @@ async def worker_task(worker_id: str, scraper: DataScraper, queue: asyncio.Queue
                              seller=bargain["seller"],
                              link=bargain["link"],
                              wear_value=bargain.get("wear_value", ""),
-                             is_stattrak=bargain.get("is_stattrak", False)
+                             is_stattrak=bargain.get("is_stattrak", False),
+                             show_seller_buttons=(seller_status is None),
                          )
                          await asyncio.to_thread(
                              mark_bargain_notified,
@@ -183,12 +192,13 @@ async def main_async():
     logger.info("=" * 60)
     
     try:
-        init_db()
+        await asyncio.to_thread(init_db)
     except Exception as e:
         logger.critical(f"Veritabanı başlatılamadı: {e}")
         sys.exit(1)
         
     queue = asyncio.Queue()
+    asyncio.create_task(seller_sync_task(lambda: running))
     asyncio.create_task(dispatcher_task(queue))
 
     proxies = get_free_proxies()

@@ -17,7 +17,6 @@ except ImportError:
 
 from config import (
     BATCH_SIZE,
-    BLOCKED_SELLERS,
     DISPATCHER_BACKOFF_STEPS,
     MAX_WORKERS,
     SCAN_INTERVAL_MAX,
@@ -34,12 +33,14 @@ from database import (
     flush_last_scanned_id,
     get_all_skin_ids,
     get_last_scanned_id,
+    get_seller_status,
     get_work_batch,
     init_db,
     is_bargain_notified,
     log_skipped_bargain,
     mark_bargain_notified,
     save_skins_batch,
+    seller_sync_task,
     set_last_scanned_id,
     set_ws_url,
     trim_old_skins,
@@ -533,8 +534,8 @@ async def worker_task(worker_id: int, scraper: DataScraper, queue: asyncio.Queue
                              await asyncio.to_thread(send_scan_error_message, bargain.get("skin_name", "Bilinmeyen Skin"))
                              continue
                              
-                         seller_lower = bargain["seller"].strip().lower()
-                         if seller_lower in BLOCKED_SELLERS:
+                         seller_status = get_seller_status(bargain["seller"])
+                         if seller_status == "blocked":
                              logger.info(f"⛔ Engelli satıcı atlandı: {bargain['seller']}")
                              continue
                          
@@ -555,7 +556,8 @@ async def worker_task(worker_id: int, scraper: DataScraper, queue: asyncio.Queue
                              seller=bargain["seller"],
                              link=bargain["link"],
                              wear_value=bargain.get("wear_value", ""),
-                             is_stattrak=bargain.get("is_stattrak", False)
+                             is_stattrak=bargain.get("is_stattrak", False),
+                             show_seller_buttons=(seller_status is None),
                          )
                          await asyncio.to_thread(
                              mark_bargain_notified,
@@ -637,6 +639,9 @@ async def main_async():
     else:
         await asyncio.to_thread(set_ws_url, "")
     
+    # 0. Satıcı RAM önbelleğini Realtime WebSocket + 10 dk delta sync ile güncel tutan görev
+    tasks.append(asyncio.create_task(seller_sync_task(lambda: running)))
+
     # 1. Ana sayfayı tarayıp önce yerel işçileri, fazlasını WebSocket / Supabase üzerinden dağıtan monitor
     monitor = asyncio.create_task(monitor_task(scraper, queue))
     tasks.append(monitor)

@@ -70,3 +70,70 @@ $$;
 
 -- Fonksiyon izinlerini tanımla
 GRANT EXECUTE ON FUNCTION public.get_and_delete_skins(INT) TO anon, authenticated, service_role;
+
+-- =========================================================================
+-- 6. sellers tablosu (Onaylı / Engelli Satıcı Yönetimi & Realtime Senkronizasyon)
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS public.sellers (
+    seller_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK (status IN ('approved', 'blocked')),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Güncellenme zamanına göre hızlı artımlı okuma indeksi
+CREATE INDEX IF NOT EXISTS idx_sellers_updated_at
+ON public.sellers (updated_at);
+
+-- Her UPDATE işleminde updated_at kolonunu otomatik güncelleyen trigger fonksiyonu
+CREATE OR REPLACE FUNCTION public.set_sellers_updated_at()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+    NEW.updated_at := now();
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_sellers_updated_at ON public.sellers;
+CREATE TRIGGER trg_sellers_updated_at
+BEFORE UPDATE ON public.sellers
+FOR EACH ROW
+EXECUTE FUNCTION public.set_sellers_updated_at();
+
+-- Güvenlik (RLS) ve Supabase Realtime uyumluluğu
+ALTER TABLE public.sellers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sellers REPLICA IDENTITY FULL;
+
+-- Yetkiler: anon ve authenticated sadece okuyabilir; yazma/silme sadece service_role (Edge Function) içindir
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.sellers FROM anon, authenticated;
+GRANT SELECT ON public.sellers TO anon, authenticated;
+GRANT ALL ON public.sellers TO service_role;
+
+-- RLS Politikası: anon ve authenticated için yalnızca SELECT izni
+DROP POLICY IF EXISTS "sellers_select_public" ON public.sellers;
+CREATE POLICY "sellers_select_public"
+ON public.sellers
+FOR SELECT
+TO anon, authenticated
+USING (true);
+
+-- Supabase Realtime publication kaydı (idempotent)
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime'
+          AND schemaname = 'public'
+          AND tablename = 'sellers'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.sellers;
+    END IF;
+END
+$$;
+
+-- PostgREST şema önbelleğini yenile
+NOTIFY pgrst, 'reload schema';
+

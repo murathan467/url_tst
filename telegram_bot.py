@@ -5,6 +5,7 @@ Telegram Bot API üzerinden mesaj gönderimi.
 """
 
 import logging
+from typing import Optional
 import requests
 
 from config import TELEGRAM_API_URL, TELEGRAM_CHAT_ID
@@ -12,7 +13,54 @@ from config import TELEGRAM_API_URL, TELEGRAM_CHAT_ID
 logger = logging.getLogger(__name__)
 
 
-def send_notification(skin_name: str, seller: str, link: str, wear_value: str = "", is_stattrak: bool = False):
+def _build_seller_callback_data(
+    action: str, seller: str, max_bytes: int = 64
+) -> str:
+    """Telegram 64-byte UTF-8 callback_data sınırına uygun güvenli veri üretir."""
+    prefix = f"{action}:"
+    prefix_bytes = prefix.encode("utf-8")
+    budget = max(0, max_bytes - len(prefix_bytes))
+    seller_norm = (seller or "").strip().lower()
+    seller_bytes = seller_norm.encode("utf-8")
+    if len(seller_bytes) <= budget:
+        return f"{prefix}{seller_norm}"
+    truncated = seller_bytes[:budget].decode("utf-8", errors="ignore")
+    return f"{prefix}{truncated}"
+
+
+def build_seller_inline_keyboard(seller: str) -> Optional[dict]:
+    """Kayıtsız satıcı bildirimi için Onayla / Engelle inline klavyesi oluşturur."""
+    seller_norm = (seller or "").strip().lower()
+    if not seller_norm:
+        return None
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": "✅ Onayla",
+                    "callback_data": _build_seller_callback_data(
+                        "approve", seller_norm
+                    ),
+                },
+                {
+                    "text": "🚫 Engelle",
+                    "callback_data": _build_seller_callback_data(
+                        "block", seller_norm
+                    ),
+                },
+            ]
+        ]
+    }
+
+
+def send_notification(
+    skin_name: str,
+    seller: str,
+    link: str,
+    wear_value: str = "",
+    is_stattrak: bool = False,
+    show_seller_buttons: bool = False,
+):
     """
     Bargain bulunan skin için Telegram mesajı gönderir.
 
@@ -22,6 +70,7 @@ def send_notification(skin_name: str, seller: str, link: str, wear_value: str = 
         link: İlana giden direkt link
         wear_value: Aşınmışlık değeri (FT, MW, vb.)
         is_stattrak: StatTrak ürün mü?
+        show_seller_buttons: True ise kayıtsız satıcı için Onayla / Engelle butonlarını ekler
     """
     wear_tag = ""
     float_str = ""
@@ -59,6 +108,11 @@ def send_notification(skin_name: str, seller: str, link: str, wear_value: str = 
         "parse_mode": "Markdown",
         "disable_web_page_preview": False
     }
+
+    if show_seller_buttons:
+        reply_markup = build_seller_inline_keyboard(seller)
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
 
     try:
         response = requests.post(TELEGRAM_API_URL, json=payload, timeout=10)
